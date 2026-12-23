@@ -19,6 +19,15 @@ def register_agents(acta: ACTAClient) -> dict:
         with open(AGENT_IDS_FILE) as f:
             ids = json.load(f)
         print("Agent identities loaded from cache.")
+        # Older clients keyed reputation with lstrip("0x"), which mangled ids whose
+        # hex starts with 0. Make sure every agent has a record under its real id.
+        for name, agent_id in ids.items():
+            try:
+                if not acta.has_reputation(agent_id):
+                    print(f"  Initializing missing reputation record for {name}...")
+                    acta.initialize_agent_reputation(agent_id)
+            except Exception as e:
+                print(f"  Could not check reputation for {name}: {e}")
         return ids
 
     print("\nRegistering agents on-chain...")

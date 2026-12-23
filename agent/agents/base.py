@@ -44,7 +44,21 @@ class BaseAgent:
         parent_job_id: str = "",
         submit_on_chain: bool = True,
         passed: bool = True,
+        root_job_id: str = "",
+        parent_receipt_id: str = "",
     ) -> tuple[str, Receipt]:
+        """Run the agent and (optionally) issue its receipt.
+
+        root_job_id:       the pipeline run's job id, shared by all its receipts on-chain
+                           (defaults to this action's own job id, i.e. a new root).
+        parent_receipt_id: on-chain receipt id of the step this one builds on.
+        submit_on_chain:   pass False when the outcome (e.g. a verdict) is only known
+                           after the model output is parsed; call submit() afterwards.
+
+        Reputation is NOT updated here. Outcomes are recorded once the verdict is
+        known (see OrchestratorAgent.run_pipeline), so a failed run cannot raise
+        anyone's score.
+        """
         job_id = generate_job_id()
         timestamp = now()
         input_hash = hash_content(task)
@@ -64,25 +78,6 @@ class BaseAgent:
             parent_job_id=parent_job_id,
         )
 
-        tx_hash = None
-        if submit_on_chain:
-            try:
-                print(f"[{self.name}] Submitting receipt on-chain...")
-                tx_hash = self.acta.submit_receipt(
-                    job_id=job_id,
-                    agent_id=self.agent_id,
-                    action_type=action_type.value,
-                    input_hash=input_hash,
-                    output_hash=output_hash,
-                    parent_job_id=parent_job_id,
-                    passed=passed,
-                )
-                print(f"[{self.name}] Receipt tx: {tx_hash}")
-                self.acta.record_outcome(self.agent_id, passed)
-                print(f"[{self.name}] Reputation updated.")
-            except Exception as e:
-                print(f"[{self.name}] Chain submission failed: {e}")
-
         receipt = Receipt(
             job_id=job_id,
             agent_id=self.agent_id,
@@ -93,7 +88,32 @@ class BaseAgent:
             parent_job_id=parent_job_id or None,
             timestamp=timestamp,
             receipt_hash=receipt_hash,
-            tx_hash=tx_hash,
+            root_job_id=root_job_id or job_id,
+            parent_receipt_id=parent_receipt_id or None,
+            passed=passed,
         )
 
+        if submit_on_chain:
+            self.submit(receipt)
+
         return output, receipt
+
+    def submit(self, receipt: Receipt) -> Receipt:
+        """Issue the receipt on-chain with its final `passed` value; fills tx_hash and receipt_id."""
+        try:
+            print(f"[{self.name}] Submitting receipt on-chain...")
+            tx_hash, receipt_id = self.acta.submit_receipt(
+                job_id=receipt.root_job_id or receipt.job_id,
+                agent_id=self.agent_id,
+                action_type=receipt.action_type.value,
+                input_hash=receipt.input_hash,
+                output_hash=receipt.output_hash,
+                parent_receipt_id=receipt.parent_receipt_id or "",
+                passed=receipt.passed,
+            )
+            receipt.tx_hash = tx_hash
+            receipt.receipt_id = receipt_id
+            print(f"[{self.name}] Receipt tx: {tx_hash}")
+        except Exception as e:
+            print(f"[{self.name}] Chain submission failed: {e}")
+        return receipt

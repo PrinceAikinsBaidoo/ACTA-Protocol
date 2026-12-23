@@ -23,6 +23,12 @@ class Receipt(BaseModel):
     timestamp: int
     receipt_hash: str
     tx_hash: Optional[str] = None
+    # On-chain linking: every receipt in one pipeline run shares root_job_id, and
+    # parent_receipt_id is the parent's on-chain receipt id (not a job id).
+    root_job_id: Optional[str] = None
+    receipt_id: Optional[str] = None
+    parent_receipt_id: Optional[str] = None
+    passed: bool = True
 
 
 class AgentIdentity(BaseModel):

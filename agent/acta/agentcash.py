@@ -8,8 +8,24 @@ Each call to this module:
 
 Cost: $0.01 per Exa search call
 """
-import subprocess
 import json
+import os
+import re
+import shutil
+import subprocess
+
+# Pinned: `agentcash@latest` ran whatever version was newest on every pipeline run,
+# a live supply-chain dependency. Bump deliberately after reviewing a release.
+AGENTCASH_VERSION = os.getenv("AGENTCASH_VERSION", "0.17.1")
+
+# The query is written by the orchestrator LLM from user input. It ends up on a
+# command line (on Windows npx is a .cmd file, which cmd.exe parses), so keep only
+# characters with no shell meaning.
+_SAFE_QUERY = re.compile(r"[^A-Za-z0-9 .,:;'?()/+\-]")
+
+
+def _sanitize_query(query: str, max_len: int = 300) -> str:
+    return re.sub(r"\s+", " ", _SAFE_QUERY.sub(" ", query)).strip()[:max_len]
 
 
 def exa_search(query: str, num_results: int = 5) -> dict:
@@ -20,6 +36,14 @@ def exa_search(query: str, num_results: int = 5) -> dict:
     Returns dict with 'results' list and 'cost_usd' float.
     Raises RuntimeError on failure (no charge on failed requests).
     """
+    query = _sanitize_query(query)
+    if not query:
+        raise RuntimeError("Search query is empty after sanitising")
+
+    npx = shutil.which("npx")
+    if npx is None:
+        raise RuntimeError("npx not found on PATH")
+
     body = json.dumps({
         "query": query,
         "numResults": num_results,
@@ -36,7 +60,7 @@ def exa_search(query: str, num_results: int = 5) -> dict:
 
     result = subprocess.run(
         [
-            "npx", "agentcash@latest", "fetch",
+            npx, f"agentcash@{AGENTCASH_VERSION}", "fetch",
             "https://stableenrich.dev/api/exa/search",
             "-m", "POST",
             "-b", body,
@@ -47,7 +71,7 @@ def exa_search(query: str, num_results: int = 5) -> dict:
         encoding="utf-8",
         errors="replace",
         timeout=60,
-        shell=True,
+        shell=False,
     )
 
     if result.returncode != 0:

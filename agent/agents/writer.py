@@ -20,14 +20,28 @@ class WriterAgent(BaseAgent):
             agent_id=agent_id,
         )
 
-    def write(self, research_output: str, original_goal: str, parent_job_id: str = "") -> JobResult:
-        task = f"""Original goal: {original_goal}
-
+    def write(
+        self,
+        research_output: str,
+        original_goal: str,
+        parent_job_id: str = "",
+        writing_goal: str = "",
+        root_job_id: str = "",
+        parent_receipt_id: str = "",
+    ) -> JobResult:
+        # The human's goal is passed verbatim, alongside the orchestrator's plan, so
+        # constraints the orchestrator dropped while rewriting it are not lost.
+        plan = f"\nOrchestrator's writing brief: {writing_goal}\n" if writing_goal else ""
+        task = f"""Original goal (from the human, verbatim): {original_goal}
+{plan}
 Research findings:
 {research_output}
 
 Write a clear, structured document based on the research above."""
-        output, receipt = self.run(task, ActionType.OUTPUT, parent_job_id)
+        output, receipt = self.run(
+            task, ActionType.OUTPUT, parent_job_id,
+            root_job_id=root_job_id, parent_receipt_id=parent_receipt_id,
+        )
         return JobResult(
             job_id=receipt.job_id,
             agent_name=self.name,

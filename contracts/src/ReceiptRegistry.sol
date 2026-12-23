@@ -1,6 +1,22 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+/// @dev Minimal view of AgentRegistry needed to authorise receipt issuers.
+///      The struct layout must match AgentRegistry.Agent exactly.
+interface IAgentRegistry {
+    struct Agent {
+        bytes32 agentId;
+        address owner;
+        string  name;
+        string  model;
+        string  capabilityHash;
+        string  harnessType;
+        uint256 registeredAt;
+        bool    active;
+    }
+    function getAgent(bytes32 agentId) external view returns (Agent memory);
+}
+
 /// @title ReceiptRegistry
 /// @notice ACTA Protocol — Pillar 3: Audit Trail
 /// @dev Every AI agent action produces a cryptographic receipt stored on-chain.
@@ -49,6 +65,9 @@ contract ReceiptRegistry {
 
     uint256 private nonce;
 
+    /// @notice Registry used to check that an issuer may act for an agent.
+    IAgentRegistry public immutable agentRegistry;
+
     // ─────────────────────────────────────────────────────────
     // Events
     // ─────────────────────────────────────────────────────────
@@ -67,6 +86,20 @@ contract ReceiptRegistry {
 
     error ReceiptNotFound(bytes32 receiptId);
     error InvalidHash(string field);
+    error AgentInactive(bytes32 agentId);
+    error NotAgentOwner(bytes32 agentId, address caller);
+    error ParentNotFound(bytes32 parentReceiptId);
+    error ParentJobMismatch(bytes32 parentReceiptId, bytes32 jobId);
+
+    // ─────────────────────────────────────────────────────────
+    // Constructor
+    // ─────────────────────────────────────────────────────────
+
+    /// @param _agentRegistry AgentRegistry whose owners may issue receipts for their agents.
+    constructor(address _agentRegistry) {
+        if (_agentRegistry == address(0)) revert InvalidHash("agentRegistry");
+        agentRegistry = IAgentRegistry(_agentRegistry);
+    }
 
     // ─────────────────────────────────────────────────────────
     // Issue Receipt
@@ -95,6 +128,20 @@ contract ReceiptRegistry {
         if (jobId == bytes32(0))    revert InvalidHash("jobId");
         if (agentId == bytes32(0))  revert InvalidHash("agentId");
         if (inputHash == bytes32(0)) revert InvalidHash("inputHash");
+
+        // Only the registered owner of an active agent may issue receipts for it.
+        // getAgent reverts with AgentNotFound for unknown agents.
+        IAgentRegistry.Agent memory agent = agentRegistry.getAgent(agentId);
+        if (!agent.active)             revert AgentInactive(agentId);
+        if (agent.owner != msg.sender) revert NotAgentOwner(agentId, msg.sender);
+
+        // A parent link must point at an existing receipt in the same job, so
+        // traceChain and getJobAuditTrail describe one connected run.
+        if (parentReceiptId != bytes32(0)) {
+            Receipt storage parent = receipts[parentReceiptId];
+            if (parent.timestamp == 0) revert ParentNotFound(parentReceiptId);
+            if (parent.jobId != jobId) revert ParentJobMismatch(parentReceiptId, jobId);
+        }
 
         receiptId = keccak256(abi.encodePacked(jobId, agentId, nonce++, block.timestamp));
 

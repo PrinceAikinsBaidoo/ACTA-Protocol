@@ -37,7 +37,8 @@ async function main() {
   // 2. Deploy ReceiptRegistry
   console.log("\nDeploying ReceiptRegistry...");
   const ReceiptRegistry = await ethers.getContractFactory("ReceiptRegistry");
-  const receipts = await ReceiptRegistry.deploy(overrides);
+  // ReceiptRegistry checks issuers against AgentRegistry, so it needs its address.
+  const receipts = await ReceiptRegistry.deploy(registryAddress, overrides);
   await receipts.waitForDeployment();
   const receiptsAddress = await receipts.getAddress();
   console.log("ReceiptRegistry deployed to: ", receiptsAddress);

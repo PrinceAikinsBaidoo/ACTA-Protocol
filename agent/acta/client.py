@@ -16,6 +16,16 @@ REPUTATION_ENGINE_ADDRESS = os.getenv("REPUTATION_ENGINE_ADDRESS")
 ARTIFACTS_DIR = Path(__file__).parent.parent.parent / "contracts" / "artifacts" / "src"
 
 
+def _id_bytes(hex_str: str) -> bytes:
+    """Convert a hex id (with or without 0x, UUIDs allowed) to bytes32.
+
+    Uses removeprefix, not lstrip: lstrip("0x") strips every leading '0' and 'x'
+    character, which silently changes ids whose hex starts with 0.
+    """
+    clean = hex_str.replace("-", "").removeprefix("0x")
+    return bytes.fromhex(clean.ljust(64, "0")[:64])
+
+
 def _load_abi(contract_name: str) -> list:
     path = ARTIFACTS_DIR / f"{contract_name}.sol" / f"{contract_name}.json"
     with open(path) as f:
@@ -51,10 +61,14 @@ class ACTAClient:
     def _send_tx(self, fn):
         nonce = self._get_nonce()
         gas_price = int(self.w3.eth.gas_price * 1.2)
+        # Estimate instead of a fixed 300k: issueReceipt now also checks the agent's
+        # owner in AgentRegistry. Estimation also surfaces reverts (e.g. NotAgentOwner,
+        # ParentNotFound) before a transaction is sent.
+        gas = int(fn.estimate_gas({"from": self.address}) * 1.25)
         tx = fn.build_transaction({
             "from": self.address,
             "nonce": nonce,
-            "gas": 300_000,
+            "gas": gas,
             "gasPrice": gas_price,
         })
         signed = self.account.sign_transaction(tx)
@@ -92,19 +106,24 @@ class ACTAClient:
         input_hash: str,
         output_hash: str,
         receipt_hash: str = "",   # kept for API compat, not sent to contract
-        parent_job_id: str = "",
+        parent_receipt_id: str = "",
         passed: bool = True,
         encrypted_cid: str = "",
-    ) -> str:
-        def to_bytes32(hex_str: str) -> bytes:
-            clean = hex_str.replace("-", "").replace("0x", "")
-            return bytes.fromhex(clean.ljust(64, "0")[:64])
+    ) -> tuple[str, str]:
+        """Issue a receipt on-chain.
 
-        job_id_b      = to_bytes32(job_id)
-        agent_id_b    = to_bytes32(agent_id)
-        parent_b      = to_bytes32(parent_job_id) if parent_job_id else b"\x00" * 32
-        input_b       = to_bytes32(input_hash)
-        output_b      = to_bytes32(output_hash)
+        job_id should be the pipeline's root job id, shared by every receipt in a
+        run, so getJobAuditTrail returns the whole run. parent_receipt_id must be
+        an on-chain receipt id returned by an earlier call (the contract rejects
+        anything else).
+
+        Returns (tx_hash, receipt_id).
+        """
+        job_id_b      = _id_bytes(job_id)
+        agent_id_b    = _id_bytes(agent_id)
+        parent_b      = _id_bytes(parent_receipt_id) if parent_receipt_id else b"\x00" * 32
+        input_b       = _id_bytes(input_hash)
+        output_b      = _id_bytes(output_hash)
         action_enum   = self.ACTION_TYPE_MAP.get(action_type, 0)
 
         tx_receipt = self._send_tx(
@@ -119,20 +138,28 @@ class ACTAClient:
                 passed,
             )
         )
-        return tx_receipt.transactionHash.hex()
+        logs = self.receipts.events.ReceiptIssued().process_receipt(tx_receipt)
+        if not logs:
+            raise RuntimeError("ReceiptIssued event missing from transaction receipt")
+        receipt_id = "0x" + logs[0]["args"]["receiptId"].hex().removeprefix("0x")
+        return tx_receipt.transactionHash.hex(), receipt_id
 
     def initialize_agent_reputation(self, agent_id: str) -> str:
-        agent_id_b = bytes.fromhex(agent_id.lstrip("0x").ljust(64, "0")[:64])
+        agent_id_b = _id_bytes(agent_id)
         tx = self._send_tx(self.reputation.functions.initializeAgent(agent_id_b))
         return tx.transactionHash.hex()
 
+    def has_reputation(self, agent_id: str) -> bool:
+        """True if a reputation record exists under this agent id."""
+        return bool(self.reputation.functions.reputations(_id_bytes(agent_id)).call()[5])
+
     def record_outcome(self, agent_id: str, passed: bool) -> str:
-        agent_id_b = bytes.fromhex(agent_id.lstrip("0x").ljust(64, "0")[:64])
+        agent_id_b = _id_bytes(agent_id)
         tx = self._send_tx(self.reputation.functions.recordOutcome(agent_id_b, passed))
         return tx.transactionHash.hex()
 
     def get_reputation(self, agent_id: str) -> dict:
-        agent_id_b = bytes.fromhex(agent_id.lstrip("0x").ljust(64, "0")[:64])
+        agent_id_b = _id_bytes(agent_id)
         rec = self.reputation.functions.getReputation(agent_id_b).call()
         return {
             "score":       rec[0],

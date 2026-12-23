@@ -65,12 +65,25 @@ WRITING_GOAL: <goal>"""
         print(f"\n[Orchestrator] Research topic: {research_topic}")
         print(f"[Orchestrator] Writing goal: {writing_goal}")
 
-        # Step 2: Research
-        research_result = self.research.research(research_topic, orchestrator_job_id)
+        # On-chain linking: every receipt in this run shares the plan's job id, and
+        # each step's parent is the on-chain receipt of the step it consumed:
+        # plan -> research -> writer -> verifier. traceChain(verifier) then
+        # returns the whole run.
+        root = orchestrator_job_id
+        plan_rid = plan_receipt.receipt_id or ""
 
-        # Step 3: Write
+        # Step 2: Research
+        research_result = self.research.research(
+            research_topic, orchestrator_job_id,
+            root_job_id=root, parent_receipt_id=plan_rid,
+        )
+
+        # Step 3: Write (gets the human's goal verbatim plus the orchestrator's brief)
         writer_result = self.writer.write(
-            research_result.output, writing_goal, orchestrator_job_id
+            research_result.output, human_goal, orchestrator_job_id,
+            writing_goal=writing_goal,
+            root_job_id=root,
+            parent_receipt_id=research_result.receipt.receipt_id or "",
         )
 
         # Step 4: Verify
@@ -79,10 +92,22 @@ WRITING_GOAL: <goal>"""
             research_output=research_result.output,
             document=writer_result.output,
             parent_job_id=orchestrator_job_id,
+            root_job_id=root,
+            parent_receipt_id=writer_result.receipt.receipt_id or "",
         )
 
         verdict = "PASSED" if passed else "FAILED"
         print(f"\n[Orchestrator] Verification: {verdict}")
+
+        # Step 5: Reputation, recorded once, from the actual verdict.
+        # Only the writer's document was verified, so only the writer is scored.
+        # Whether research should share the blame is an attribution question the
+        # receipt chain is meant to help answer; it is deliberately not guessed here.
+        try:
+            self.acta.record_outcome(self.writer.agent_id, passed)
+            print(f"[Orchestrator] Reputation updated for WriterAgent: {'+' if passed else '-'}")
+        except Exception as e:
+            print(f"[Orchestrator] Reputation update failed: {e}")
 
         return JobResult(
             job_id=orchestrator_job_id,
